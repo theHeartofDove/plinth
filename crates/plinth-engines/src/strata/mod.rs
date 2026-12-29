@@ -2448,7 +2448,23 @@ impl StrataAdapter {
     /// The installed builds for a plan or launch. An unrecoverable journal is an error when its build is selected, never
     /// a start on half-written records; damage elsewhere does not block a healthy explicit choice or active default.
     fn installed_for_launch(&self, selected: Option<&BuildRef>) -> Result<Vec<InstalledBuild>> {
-        engine_build::installed_builds_checked(&self.library, EngineId::Strata, selected)
+        let mut builds = engine_build::installed_builds_checked(&self.library, EngineId::Strata, selected)?;
+        // Qwen4's native `.strata` launch still sends the legacy q4-lite flags (`--model`, `--ple-gguf`).
+        // The q4-lite shim is the entry point the Control server migrates to the installed main build.
+        // When no build was chosen explicitly, prefer that shim over a raw unified main executable:
+        // newer unified packages (0.1.93+) use `strata.exe`, which rejects those legacy flags when
+        // launched directly. The stable sort keeps the newest shim first while leaving `installed()`
+        // (the read-only list shown in the UI) in its normal active/version order.
+        if selected.is_none() {
+            let shim_name = crate::platform::exe_file("strata-q4-lite");
+            let is_q4_lite_shim = |b: &InstalledBuild| {
+                b.server_exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    n.eq_ignore_ascii_case(&shim_name)
+                })
+            };
+            builds.sort_by_key(|b| !is_q4_lite_shim(b));
+        }
+        Ok(builds)
     }
 
     /// [`EngineAdapter::launch_spec`] with the graphics cards decided (`ask_help`: whether this start may run the engine's own
