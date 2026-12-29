@@ -1751,6 +1751,12 @@ impl Gate {
             // Strix Halo (gfx1151) is in Strata's Windows RDNA 3 archive, not the Linux one.
             Backend::HipIgpu if platform == crate::platform::HostPlatform::Linux => vec![Backend::HipIgpu],
             Backend::HipIgpu => vec![Backend::HipIgpu, Backend::HipRdna3],
+            // Strata's current Windows HIP archive is one binary for several gfx families. The importer records its
+            // first backend (RDNA 2 here), while the package manifest also declares gfx110x/gfx115x; keep such an
+            // imported build usable on RDNA 3. The pinned RDNA 3 package stays the first choice for fresh installs.
+            Backend::HipRdna3 if self.engine == "Strata" && platform == crate::platform::HostPlatform::Windows => {
+                vec![Backend::HipRdna3, Backend::HipRdna2]
+            }
             other => vec![other],
         }
     }
