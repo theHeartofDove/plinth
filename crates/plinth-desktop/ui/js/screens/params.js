@@ -9,7 +9,7 @@ import { parseExtraArgs, formatExtraArgs } from '../extraargs.js';
 import { isTypedNumber, parseDraft, sameValue, markDraft, isDraft, clearDraft, hasDraft, watchPointer, watchFocusOut, afterPress } from '../numinput.js';
 import { imeKeystroke } from '../compose.js';
 import { S, cardOf, card, loadLibrary } from '../store.js';
-import { H, ask, exactIdOf, fitNow, fitText, rawDetails, extraRows, ensureModels, ensureMeta, settingsOf, saveProfile, profileNameProblem, PRESET_NAME } from '../hub.js';
+import { H, ask, exactIdOf, fitNow, fitText, rawDetails, extraRows, ensureModels, ensureMeta, settingsOf, saveProfile, deleteProfile, setDefaultProfile, profileNameProblem, profileText, PRESET_NAME, ENGINE_LABEL } from '../hub.js';
 import { kvOptions as kvOptionsOf, basaltPreview, kvmemPreview, engineKvWord, notesHtml, kvAccepted, kvAcceptedOptions } from '../kv.js';
 import { api } from '../api.js';
 import { paramsRule, t, th, ta, raw } from '../i18n.js';
@@ -27,6 +27,46 @@ const T = {
   vals: null, saved: '', probe: null, catalog: [], ninferCaps: null, selectedBuild: '', selectedBuildEngine: '', loadedFor: '', file_: null, fingerprint: null, conflict: null, revision: null,
   keep: {}, touched: new Set(), busy: false, err: '', extraErr: '', q: '', path: '', fileOpen: false, advOpen: false,
 };
+
+// Named launch profiles live in the model's own plinth.model.json (the old tuning screen owned their controls).
+// Keep the list controls here as well: this is the screen the model card and the workspace open now.
+const PF = { forId: '', askedFor: '', loadErr: '', editing: '', err: '', errAt: '', busy: false };
+const savedProfiles = () => H.meta.get(T.id)?.profiles || [];
+const savedDefault = () => H.meta.get(T.id)?.default_profile || '';
+const pfFail = (where, msg) => { PF.err = msg; PF.errAt = where; };
+const pfErrLine = (msg) => `<li class="prof-err"><div class="notice caution" role="alert">${ico('error')}<div class="grow"><p class="t-meta">${esc(msg)}</p></div></div></li>`;
+
+function savedProfileRow(p, def, lock) {
+  if (PF.editing === p.name) {
+    return `<li class="prof-row"><span class="grow"><label class="sr" for="params-prof-rename">${t('tuning.new_name')}</label><input class="input" id="params-prof-rename" value="${esc(p.name)}" maxlength="96" autocomplete="off"></span>
+      <span class="chips"><button class="btn btn-primary sm" data-action="params-prof-rename-ok" data-name="${esc(p.name)}" ${lock ? 'aria-disabled="true"' : ''}>${ico('check', true)}${t('tuning.save')}</button><button class="btn btn-ghost sm" data-action="params-prof-rename-cancel">${t('common.cancel')}</button></span></li>${PF.errAt === p.name ? pfErrLine(PF.err) : ''}`;
+  }
+  const isDef = def === p.name;
+  return `<li class="prof-row">${ico('save', true)}<span class="grow"><span class="t-item">${esc(p.name)}${isDef ? t('tuning.default') : ''}${p.engine !== T.engine ? ` <span class="badge mist plain">${esc(ENGINE_LABEL[p.engine] || p.engine)}</span>` : ''}</span><span class="t-meta">${esc(profileText(p))}</span></span>
+    <span class="chips"><button class="btn btn-primary sm" data-action="params-prof-launch" data-name="${esc(p.name)}" ${lock ? 'aria-disabled="true"' : ''}>${ico('start', true)}${t('tuning.start_with_it')}</button>
+    <button class="btn btn-outline sm" data-action="params-prof-default" data-name="${esc(p.name)}" data-on="${isDef ? '' : '1'}" aria-pressed="${isDef}" ${lock ? 'aria-disabled="true"' : ''}>${isDef ? t('tuning.remove_default') : t('tuning.set_as_default')}</button>
+    <button class="btn btn-ghost sm" data-action="params-prof-rename" data-name="${esc(p.name)}" ${lock ? 'aria-disabled="true"' : ''}>${t('tuning.rename')}</button>
+    <button class="btn btn-ghost sm" data-action="params-prof-delete" data-name="${esc(p.name)}" aria-label="${ta('tuning.delete_profile', { name: p.name })}" ${lock ? 'aria-disabled="true"' : ''}>${t('tuning.delete')}</button></span></li>${PF.errAt === p.name ? pfErrLine(PF.err) : ''}`;
+}
+
+function savedProfilesCard(known, lock) {
+  if (!known) {
+    const failed = !!PF.loadErr;
+    return `<section class="card" id="params-profiles-card" aria-labelledby="h-profiles">
+      <header><h2 class="t-card" id="h-profiles">${t('tuning.launch_profiles')}</h2></header>
+      ${failed ? `<div class="notice caution" role="alert" id="params-profiles-error">${ico('warning')}<div class="grow"><p class="t-meta">${esc(th('tuning.launch_profiles_arent_available_right', { error: PF.loadErr }))}</p></div></div>
+      <button class="btn btn-outline sm" data-action="params-prof-retry">${ico('refresh', true)}${t('common.refresh')}</button>` : `<p class="t-meta" id="params-profiles-loading" role="status">${t('common.reading')}</p>`}
+      ${PF.errAt === 'list' ? `<div class="notice caution" role="alert">${ico('error')}<div class="grow"><p class="t-meta">${esc(PF.err)}</p></div></div>` : ''}
+    </section>`;
+  }
+  const ps = savedProfiles(), def = savedDefault();
+  return `<section class="card" id="params-profiles-card" aria-labelledby="h-profiles">
+    <header><h2 class="t-card" id="h-profiles">${t('tuning.launch_profiles')}</h2><span class="badge mist plain">${ps.length} / 32</span></header>
+    <p class="t-meta">${t('tuning.a_profile_is_a_combination')}</p>
+    ${ps.length ? `<ul class="items prof-list" id="params-profiles-list">${ps.map((p) => savedProfileRow(p, def, lock)).join('')}</ul>` : `<p class="t-meta">${t('tuning.no_profile_saved_yet_set')}</p>`}
+    ${PF.errAt === 'list' ? `<div class="notice caution" role="alert">${ico('error')}<div class="grow"><p class="t-meta">${esc(PF.err)}</p></div></div>` : ''}
+  </section>`;
+}
 
 // A `.strata` pack is the Strata *native* route, which reads fewer options than the GGUF route: its catalog and its
 // accepted tuning fields are the native ones (`GET /params/catalog?native=true`).
@@ -1239,6 +1279,12 @@ export async function render() {
   const selectionNow = selectionToken(selectedNow);
   if (T.id !== id || T.loadedFor !== id || loadedSelection !== selectionNow) { T.id = id; await load(); }
   if (T.reading || T.id !== id) return;
+  if (PF.forId !== T.id) { PF.forId = T.id; PF.askedFor = ''; PF.loadErr = ''; PF.editing = ''; PF.err = ''; PF.errAt = ''; }
+  if (!H.meta.has(T.id) && PF.askedFor !== T.id) {
+    PF.askedFor = T.id;
+    PF.loadErr = '';
+    settingsOf(T.id).catch((e) => { PF.loadErr = e?.message || String(e); }).finally(() => { if (T.id === id) render(); });
+  }
   if (engineConflict) {
     const k = engineConflict;
     const original = ENGINE_NAME[k.saved] || k.saved;
@@ -1262,6 +1308,8 @@ export async function render() {
   const live = !!inst && ['running', 'starting', 'stopping'].includes(inst.state);
   const running = !!inst && inst.state === 'running';
   const busy = otherLive();
+  const knownProfiles = H.meta.has(T.id);
+  const profileLock = PF.busy || T.busy || !!engineSwitchPending || (!!S.instance && ['starting', 'stopping'].includes(S.instance.state));
   const port = Number(inst?.port) || 0;
   const busyPort = Number(busy?.port) || 0;
   const fitBuild = previewBuild();
@@ -1342,6 +1390,7 @@ export async function render() {
         <header><h2 class="t-card" id="h-restart">${t('params.apply')}</h2><span class="badge ${live || busy ? 'sand' : 'mist'}">${live ? t('params.restart_needed') : busy ? t('params.engine_busy') : t('params.next_start')}</span></header>
         <p class="t-meta" id="params-apply-note">${live ? (port ? t('params.running_apply', { port }) : t('params.running_note')) : busy ? t('params.other_running_apply', { model: otherName(busy), port: busyPort }) : t('params.restart_note')}</p>
       </section>
+      ${savedProfilesCard(knownProfiles, profileLock)}
       <section class="card" aria-labelledby="h-prof">
         <header><h2 class="t-card" id="h-prof">${t('params.save_profile')}</h2></header>
         <p class="t-meta">${t('params.save_profile_note')}</p>
@@ -1600,6 +1649,79 @@ export const actions = {
     const selectedBuild = previewBuild() || currentSelectionBuild() || null;
     try { await api.start(T.repo, T.file, T.engine, null, null, rowFor(T.id)?.revision, T.id, selectedBuild); go('workspace'); } catch (e) { T.err = e.message; bad(b, e.message); render(); }
   },
+  'params-prof-retry'() { PF.askedFor = ''; PF.loadErr = ''; PF.err = ''; PF.errAt = ''; render(); },
+  async 'params-prof-launch'(b) {
+    if (PF.busy || T.busy || engineSwitchPending) return;
+    const name = b.dataset.name, p = savedProfiles().find((x) => x.name === name);
+    if (!p) return;
+    const inst = S.instance;
+    // Starting is a backend-side replacement while a model runs; a half-started or half-stopped engine is left alone.
+    if (inst && ['starting', 'stopping'].includes(inst.state)) return;
+    PF.busy = true; PF.err = ''; PF.errAt = '';
+    try {
+      const revision = rowFor(T.id)?.revision;
+      const build = p.engine === T.engine ? (previewBuild() || currentSelectionBuild() || null) : null;
+      const args = [T.repo, T.file, p.engine, null, p.name, revision, T.id, build];
+      if (inst && inst.state === 'running') await api.switchTo(...args);
+      else await api.start(...args);
+      PF.busy = false;
+      go('workspace');
+      return;
+    } catch (e) { PF.busy = false; pfFail(name, e.message || String(e)); bad(b, e.message || String(e)); }
+    render();
+  },
+  async 'params-prof-default'(b) {
+    if (PF.busy || T.busy || engineSwitchPending) return;
+    const id = T.id, name = b.dataset.name, makeDefault = !!b.dataset.on;
+    PF.busy = true; PF.err = ''; PF.errAt = '';
+    try {
+      await setDefaultProfile(id, makeDefault ? name : null);
+      if (T.id === id) toast(makeDefault ? t('tuning.is_now_the_default_profile', { name }) : t('tuning.there_is_no_default_profile'), 'success');
+    } catch (e) { PF.err = e.message || String(e); PF.errAt = 'list'; bad(b, e.message || String(e)); }
+    PF.busy = false;
+    if (T.id === id) render();
+  },
+  'params-prof-rename'(b) {
+    if (PF.busy || T.busy || engineSwitchPending) return;
+    PF.editing = b.dataset.name; PF.err = ''; PF.errAt = '';
+    render().then(() => { const i = $('#params-prof-rename'); i?.focus(); i?.select(); });
+  },
+  'params-prof-rename-cancel'() { PF.editing = ''; PF.err = ''; PF.errAt = ''; render(); },
+  async 'params-prof-rename-ok'(b) {
+    if (PF.busy || T.busy || engineSwitchPending) return;
+    const id = T.id, old = b.dataset.name, name = $('#params-prof-rename')?.value ?? old;
+    if (name === old) { PF.editing = ''; return render(); }
+    const why = profileNameProblem(name, savedProfiles().map((p) => p.name), old);
+    if (why) { pfFail(old, why); bad(b); return render().then(() => $('#params-prof-rename')?.focus()); }
+    const was = savedProfiles().find((p) => p.name === old), wasDefault = savedDefault() === old;
+    if (!was) return;
+    PF.busy = true;
+    try {
+      // The backend has no rename call: save a copy under the new name, move the default if needed, then remove the old one.
+      await saveProfile(id, { ...was, name });
+      if (wasDefault) await setDefaultProfile(id, name);
+      await deleteProfile(id, old);
+      PF.editing = ''; PF.err = ''; PF.errAt = '';
+      if (T.id === id) toast(t('tuning.renamed_to', { name }), 'success');
+    } catch (e) { PF.err = e.message || String(e); PF.errAt = old; bad(b, e.message || String(e)); }
+    PF.busy = false;
+    if (T.id === id) render();
+  },
+  async 'params-prof-delete'(b) {
+    if (PF.busy || T.busy || engineSwitchPending) return;
+    const id = T.id, name = b.dataset.name;
+    const ok = await confirmDialog({ title: t('tuning.delete_profile_2', { name }), body: `<p>${t('tuning.only_this_launch_profile_is')}${savedDefault() === name ? t('tuning.its_the_default_profile_after') : ''}</p>`, ok: t('tuning.delete'), danger: true });
+    if (!ok || T.id !== id) return;
+    PF.busy = true;
+    try {
+      await deleteProfile(id, name);
+      PF.err = ''; PF.errAt = '';
+      if (PF.editing === name) PF.editing = '';
+      if (T.id === id) toast(t('tuning.deleted', { name }), 'success');
+    } catch (e) { PF.err = e.message || String(e); PF.errAt = name; bad(b, e.message || String(e)); }
+    PF.busy = false;
+    if (T.id === id) render();
+  },
   async 'params-save-profile'(b) {
     commitNumbers(); stopRefresh();
     if (engineConflict || engineSwitchPending || rawBlocking().length || T.conflict || T.problem) return refuse(b);
@@ -1800,6 +1922,12 @@ export function onKey(e) {
   if (e.key !== 'Enter' || !el().contains(box)) return;
   // Enter that picks an input method's candidate is not a commit (js/compose.js)
   if (imeKeystroke(e)) return;
+  if (box.id === 'params-prof-rename') {
+    e.preventDefault?.();
+    const btn = box.closest('.prof-row')?.querySelector('[data-action="params-prof-rename-ok"]');
+    if (btn && btn.getAttribute('aria-disabled') !== 'true') btn.click();
+    return;
+  }
   if (box.id === 'p-extra_args') {
     e.preventDefault?.();
     const r = parseExtraArgs(box.value);
