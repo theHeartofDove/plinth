@@ -76,6 +76,10 @@ pub struct ResolvedInputs {
     /// input of this launch, so an automatic setting stays automatic (the pack's own section table decides) and a
     /// sibling `mmproj` is not locked or turned into a chosen file.
     native_basalt: bool,
+    /// A native `.strata` pack carries its vision tower beside it as a Strata companion
+    /// (`Vision.strata`), not as an `mmproj*.gguf` projector. Resolving the side projector for it
+    /// would turn automatic into Off before Strata's native vision decision ever runs.
+    native_strata: bool,
     /// What the pairing had to say (a missing override, a projector that is not a GGUF file, ...); shown with the estimate.
     warnings: Vec<String>,
 }
@@ -109,10 +113,11 @@ impl ResolvedInputs {
             )));
         }
         let native_basalt = crate::basalt::native_pack::is_basalt_pack(model);
+        let native_strata = crate::qwen4::is_strata_native(model.first());
         // A native `.basalt` pack's tower is a section inside the file, not the projector a converted Basalt pack is built
         // from. Resolving the side projector for it would turn automatic into Off (or a sibling into a chosen file) before
         // `native_vision_written` ever reads the pack. Every other engine and the GGUF route keep the side input.
-        let (projector, warnings) = if side.projector && !native_basalt {
+        let (projector, warnings) = if side.projector && !native_basalt && !native_strata {
             let vision = vision::resolve(model.first(), opts.mmproj.as_ref());
             let projector = match vision.file {
                 Some(path) => Some(InputFile { identity: identity_of(&path)?, path }),
@@ -170,7 +175,7 @@ impl ResolvedInputs {
                 None => None,
             }
         };
-        Ok(Self { model_files, projector, mmproj: opts.mmproj.clone(), draft, ple, ple_watch, side, native_basalt, warnings })
+        Ok(Self { model_files, projector, mmproj: opts.mmproj.clone(), draft, ple, ple_watch, side, native_basalt, native_strata, warnings })
     }
 
     /// Opens `path` for a launch: the identities are read from the first opening and the model (the headers and sizes the estimate
@@ -229,7 +234,7 @@ impl ResolvedInputs {
         let mut effective = opts.clone();
         // A native .basalt pack is not given a projector file: its own section table (with the person's Off/File on top)
         // is what the launch config reads, so an automatic setting is left automatic.
-        if self.side.projector && !self.native_basalt {
+        if self.side.projector && !self.native_basalt && !self.native_strata {
             effective.mmproj = Some(match &self.projector {
                 Some(p) => MmprojChoice::File(p.path.clone()),
                 None => MmprojChoice::Off,
@@ -288,7 +293,7 @@ impl ResolvedInputs {
         // An automatic pairing resolved again under the locks: a projector that appeared where the estimate saw none (or a different
         // one that would now be preferred) is a configuration nobody estimated - refused, not silently ignored. Only an engine that
         // reads a projector has a pairing to re-run.
-        if self.side.projector && self.mmproj.is_none() {
+        if self.side.projector && self.mmproj.is_none() && !self.native_basalt && !self.native_strata {
             let again = vision::resolve(model.first(), None);
             let same = again.file.as_deref() == self.projector();
             if !same {
@@ -384,6 +389,29 @@ mod tests {
         let chosen = d.path().join("mmproj-F16.gguf");
         let file = LaunchOptions { mmproj: Some(MmprojChoice::File(chosen.clone())), ..Default::default() };
         assert_eq!(ResolvedInputs::resolve(&model, &file, SideInputs::for_engine(EngineId::Basalt)).unwrap().options(&file).mmproj, Some(MmprojChoice::File(chosen)));
+    }
+
+    #[test]
+    fn a_native_strata_pack_keeps_its_automatic_vision_setting_for_strata_to_resolve() {
+        let d = tempfile::tempdir().unwrap();
+        let pack = d.path().join("Qwen4-35B-A3B-Balanced-abliterated.strata");
+        std::fs::write(&pack, b"STRATA native pack fixture").unwrap();
+        let model = ModelFiles {
+            name: "native-strata".into(),
+            shards: vec![pack],
+            total_bytes: std::fs::metadata(d.path().join("Qwen4-35B-A3B-Balanced-abliterated.strata")).unwrap().len(),
+            facts: crate::gguf::GgufFacts::default(),
+            companions: vec![],
+        };
+        let opts = LaunchOptions::default();
+        let inputs = ResolvedInputs::resolve(&model, &opts, SideInputs::for_engine(EngineId::Strata)).unwrap();
+        assert!(inputs.projector().is_none(), "a native Strata pack reads its own Vision.strata companion");
+        assert_eq!(inputs.options(&opts).mmproj, None, "automatic stays automatic for Strata's native vision decision");
+        let off = LaunchOptions { mmproj: Some(MmprojChoice::Off), ..Default::default() };
+        assert_eq!(ResolvedInputs::resolve(&model, &off, SideInputs::for_engine(EngineId::Strata)).unwrap().options(&off).mmproj, Some(MmprojChoice::Off));
+        let file = LaunchOptions { mmproj: Some(MmprojChoice::File(d.path().join("mmproj.gguf"))), ..Default::default() };
+        assert_eq!(ResolvedInputs::resolve(&model, &file, SideInputs::for_engine(EngineId::Strata)).unwrap().options(&file).mmproj, file.mmproj.clone());
+        assert!(inputs.check(&model).is_ok());
     }
 
     #[test]
